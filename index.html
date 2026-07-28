@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Gesture Synth — Theremin</title>
+<style>
+  :root {
+    --bg: #08090c;
+    --panel: #101318;
+    --line: #23272f;
+    --ink: #e9ecf1;
+    --dim: #7b8494;
+    --accent: #39ffd0; /* base glow, hue-shifted live by pitch */
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace;
+    overflow: hidden;
+  }
+  #stage {
+    position: relative;
+    width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+  }
+  video { display: none; }
+  canvas#view {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    filter: saturate(0.7) brightness(0.6) contrast(1.05);
+    transform: scaleX(-1);
+  }
+  canvas#fx {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    transform: scaleX(-1);
+    pointer-events: none;
+  }
+  .veil {
+    position: absolute; inset: 0;
+    background: radial-gradient(ellipse at center, rgba(8,9,12,0) 40%, rgba(8,9,12,0.85) 100%);
+    pointer-events: none;
+  }
+
+  header {
+    position: absolute; top: 0; left: 0; right: 0;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 18px 22px;
+    z-index: 5;
+  }
+  .brand {
+    font-size: 12px; letter-spacing: 0.3em; text-transform: uppercase;
+    color: var(--dim);
+  }
+  .brand b { color: var(--ink); letter-spacing: 0.1em; }
+
+  #scale {
+    position: absolute; top: 60px; left: 0; right: 0;
+    display: flex; justify-content: center; gap: 6px;
+    z-index: 5; flex-wrap: wrap; padding: 0 20px;
+  }
+  #scale button {
+    background: rgba(16,19,24,0.7);
+    border: 1px solid var(--line);
+    color: var(--dim);
+    font-family: inherit; font-size: 11px; letter-spacing: 0.05em;
+    padding: 7px 10px; border-radius: 3px; cursor: pointer;
+    transition: all 0.15s ease;
+    backdrop-filter: blur(6px);
+  }
+  #scale button:hover { color: var(--ink); border-color: var(--dim); }
+  #scale button.active {
+    color: #08090c; background: var(--accent); border-color: var(--accent);
+    font-weight: 600;
+  }
+  #mode-toggle {
+    position: absolute; top: 60px; right: 22px;
+    z-index: 5; display: flex; gap: 4px;
+  }
+  #mode-toggle button {
+    background: rgba(16,19,24,0.7); border: 1px solid var(--line); color: var(--dim);
+    font-family: inherit; font-size: 10px; letter-spacing: .05em; text-transform: uppercase;
+    padding: 6px 9px; border-radius: 3px; cursor: pointer;
+  }
+  #mode-toggle button.active { color: #08090c; background: var(--accent); border-color: var(--accent); }
+
+  #hud {
+    position: absolute; bottom: 0; left: 0; right: 0;
+    z-index: 5; padding: 20px 24px 24px;
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 20px;
+  }
+  .readout { display: flex; flex-direction: column; gap: 6px; min-width: 140px; }
+  .readout .label { font-size: 10px; letter-spacing: .2em; color: var(--dim); text-transform: uppercase; }
+  .readout .value { font-size: 26px; font-weight: 600; }
+  .bar {
+    width: 160px; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden;
+  }
+  .bar > i { display: block; height: 100%; background: var(--accent); width: 0%; transition: width 0.05s linear; }
+
+  #legend {
+    flex: 1; max-width: 460px;
+    font-size: 11px; line-height: 1.7; color: var(--dim);
+    background: rgba(16,19,24,0.55); border: 1px solid var(--line); border-radius: 4px;
+    padding: 12px 14px; backdrop-filter: blur(6px);
+  }
+  #legend b { color: var(--ink); }
+
+  #gate {
+    position: absolute; inset: 0; z-index: 20;
+    background: var(--bg);
+    display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 18px;
+    text-align: center; padding: 20px;
+  }
+  #gate h1 {
+    font-size: 15px; letter-spacing: 0.35em; text-transform: uppercase; color: var(--dim); font-weight: 500;
+    margin: 0;
+  }
+  #gate h1 b { color: var(--ink); }
+  #gate button {
+    background: var(--accent); color: #08090c; border: none;
+    font-family: inherit; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    font-size: 13px; padding: 14px 28px; border-radius: 3px; cursor: pointer;
+  }
+  #gate p { color: var(--dim); font-size: 12px; max-width: 360px; line-height: 1.6; }
+  #status { color: var(--dim); font-size: 11px; letter-spacing: .05em; }
+
+  @media (max-width: 640px) {
+    #hud { flex-direction: column; align-items: stretch; }
+    #legend { max-width: none; }
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <video id="cam" playsinline></video>
+  <canvas id="view"></canvas>
+  <canvas id="fx"></canvas>
+  <div class="veil"></div>
+
+  <header>
+    <div class="brand"><b>GESTURE SYNTH</b> · theremin</div>
+    <div id="status">camera off</div>
+  </header>
+
+  <div id="scale"></div>
+  <div id="mode-toggle">
+    <button id="mode-major" class="active" data-scale="major">major</button>
+    <button id="mode-minor" data-scale="minor">minor</button>
+    <button id="mode-chrom" data-scale="chromatic">chromatic</button>
+  </div>
+
+  <div id="hud">
+    <div class="readout">
+      <div class="label">Pitch</div>
+      <div class="value" id="noteOut">—</div>
+      <div class="bar"><i id="pitchBar"></i></div>
+    </div>
+    <div id="legend">
+      <b>How it works —</b> right hand height sets pitch (top = high), pinch thumb+index to open the tone filter, make a fist to mute, open hand to sound. Pick a root note and scale above.
+    </div>
+    <div class="readout" style="align-items:flex-end;">
+      <div class="label">Tone</div>
+      <div class="value" id="toneOut">0%</div>
+      <div class="bar"><i id="toneBar"></i></div>
+    </div>
+  </div>
+
+  <div id="gate">
+    <h1>Gesture <b>Synth</b></h1>
+    <p>Uses your webcam to track your hand and turns its position into sound. Nothing is recorded or sent anywhere — everything runs locally in this browser tab.</p>
+    <button id="startBtn">Enable camera + audio</button>
+    <div id="loadStatus" style="color:var(--dim); font-size:11px;"></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<script>
+const NOTE_NAMES = ['A','A#/Bb','B','C','C#/Db','D','D#/Eb','E','F','F#/Gb','G','G#/Ab'];
+const SCALES = {
+  major:     [0,2,4,5,7,9,11],
+  minor:     [0,2,3,5,7,8,10],
+  chromatic: [0,1,2,3,4,5,6,7,8,9,10,11]
+};
+
+let rootIndex = 3; // C
+let scaleName = 'major';
+let baseFreq = 220; // A3 root reference (A=0 index -> A3)
+
+function noteIndexToFreq(rootIdx, octaveShift) {
+  // A3 = 220Hz reference at index 0
+  const semitones = rootIdx + (octaveShift * 12);
+  return 220 * Math.pow(2, semitones / 12);
+}
+
+// ---------- UI: scale buttons ----------
+const scaleWrap = document.getElementById('scale');
+NOTE_NAMES.forEach((name, i) => {
+  const btn = document.createElement('button');
+  btn.textContent = name;
+  btn.dataset.i = i;
+  if (i === rootIndex) btn.classList.add('active');
+  btn.onclick = () => {
+    document.querySelectorAll('#scale button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    rootIndex = i;
+  };
+  scaleWrap.appendChild(btn);
+});
+document.querySelectorAll('#mode-toggle button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('#mode-toggle button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    scaleName = btn.dataset.scale;
+  };
+});
+
+// ---------- Audio ----------
+let audioCtx, osc, filter, gainNode, started = false;
+
+function initAudio() {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  osc = audioCtx.createOscillator();
+  osc.type = 'sawtooth';
+  filter = audioCtx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 300;
+  filter.Q.value = 4;
+  gainNode = audioCtx.createGain();
+  gainNode.gain.value = 0;
+  osc.connect(filter);
+  filter.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+  osc.frequency.value = baseFreq;
+  osc.start();
+}
+
+function setPitch(freq) {
+  const now = audioCtx.currentTime;
+  osc.frequency.setTargetAtTime(freq, now, 0.03); // glide, theremin-style
+}
+function setTone(pct) {
+  const now = audioCtx.currentTime;
+  const cutoff = 150 + Math.pow(pct / 100, 1.6) * 5000;
+  filter.frequency.setTargetAtTime(cutoff, now, 0.05);
+}
+function setGain(g) {
+  const now = audioCtx.currentTime;
+  gainNode.gain.setTargetAtTime(g, now, 0.04);
+}
+
+// ---------- Camera + MediaPipe ----------
+const video = document.getElementById('cam');
+const viewCanvas = document.getElementById('view');
+const fxCanvas = document.getElementById('fx');
+const viewCtx = viewCanvas.getContext('2d');
+const fxCtx = fxCanvas.getContext('2d');
+
+function resizeCanvases() {
+  [viewCanvas, fxCanvas].forEach(c => {
+    c.width = window.innerWidth;
+    c.height = window.innerHeight;
+  });
+}
+window.addEventListener('resize', resizeCanvases);
+resizeCanvases();
+
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, (a.z||0) - (b.z||0));
+}
+
+function quantizeToScale(rawSemis, scaleArr) {
+  // rawSemis: continuous semitone offset from root, find nearest scale-legal semitone (theremin feel, softly snapped)
+  const octave = Math.floor(rawSemis / 12);
+  const within = ((rawSemis % 12) + 12) % 12;
+  let best = scaleArr[0], bestDist = 999;
+  for (const s of scaleArr) {
+    const d = Math.abs(s - within);
+    if (d < bestDist) { bestDist = d; best = s; }
+  }
+  return octave * 12 + best;
+}
+
+let currentHue = 160;
+
+function onResults(results) {
+  viewCtx.save();
+  viewCtx.clearRect(0, 0, viewCanvas.width, viewCanvas.height);
+  viewCtx.drawImage(results.image, 0, 0, viewCanvas.width, viewCanvas.height);
+  viewCtx.restore();
+
+  fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+
+  const hasHand = results.multiHandLandmarks && results.multiHandLandmarks.length > 0;
+
+  if (!hasHand) {
+    if (started) setGain(0);
+    document.getElementById('noteOut').textContent = '—';
+    document.getElementById('status').textContent = 'no hand detected';
+    return;
+  }
+
+  const lm = results.multiHandLandmarks[0];
+  document.getElementById('status').textContent = 'tracking';
+
+  // draw landmarks
+  const W = fxCanvas.width, H = fxCanvas.height;
+  const wrist = lm[0];
+  const middleTip = lm[12];
+  const thumbTip = lm[4];
+  const indexTip = lm[8];
+
+  // --- Pitch: vertical hand position (0 top = high, 1 bottom = low), mapped across 3 octaves
+  const heightNorm = 1 - Math.min(Math.max(wrist.y, 0), 1); // invert so up = high
+  const semisRange = 36; // 3 octaves
+  const rawSemis = (heightNorm - 0.5) * semisRange;
+  const scaleArr = SCALES[scaleName];
+  const snapped = scaleName === 'chromatic' ? Math.round(rawSemis) : quantizeToScale(Math.round(rawSemis), scaleArr);
+  const freq = 220 * Math.pow(2, (rootIndex + snapped) / 12);
+
+  // --- Tone: pinch distance thumb-index, normalized
+  const pinch = dist(thumbTip, indexTip);
+  const tonePct = Math.min(Math.max((pinch - 0.02) / 0.22, 0), 1) * 100;
+
+  // --- Gate: fist detection via avg fingertip-to-wrist distance
+  const tips = [4, 8, 12, 16, 20].map(i => lm[i]);
+  const avgTipDist = tips.reduce((s, t) => s + dist(t, wrist), 0) / tips.length;
+  const isOpen = avgTipDist > 0.22; // open hand threshold
+  const gain = isOpen ? 0.18 : 0;
+
+  if (started) {
+    setPitch(freq);
+    setTone(tonePct);
+    setGain(gain);
+  }
+
+  // note name label
+  const noteIdx = ((rootIndex + snapped) % 12 + 12) % 12;
+  const octave = 3 + Math.floor((rootIndex + snapped) / 12);
+  document.getElementById('noteOut').textContent = NOTE_NAMES[noteIdx].split('/')[0] + octave;
+  document.getElementById('pitchBar').style.width = (heightNorm * 100).toFixed(0) + '%';
+  document.getElementById('toneOut').textContent = tonePct.toFixed(0) + '%';
+  document.getElementById('toneBar').style.width = tonePct.toFixed(0) + '%';
+
+  // hue shifts with pitch height for the glow
+  currentHue = 140 + heightNorm * 180;
+  const glow = `hsl(${currentHue}, 90%, 62%)`;
+
+  // draw skeleton
+  const HAND_CONNECTIONS = [
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [5,9],[9,10],[10,11],[11,12],
+    [9,13],[13,14],[14,15],[15,16],
+    [13,17],[17,18],[18,19],[19,20],
+    [0,17]
+  ];
+  fxCtx.strokeStyle = glow;
+  fxCtx.lineWidth = 2;
+  fxCtx.shadowColor = glow;
+  fxCtx.shadowBlur = isOpen ? 14 : 4;
+  HAND_CONNECTIONS.forEach(([a,b]) => {
+    fxCtx.beginPath();
+    fxCtx.moveTo(lm[a].x * W, lm[a].y * H);
+    fxCtx.lineTo(lm[b].x * W, lm[b].y * H);
+    fxCtx.stroke();
+  });
+  fxCtx.fillStyle = glow;
+  lm.forEach(p => {
+    fxCtx.beginPath();
+    fxCtx.arc(p.x * W, p.y * H, isOpen ? 4 : 2.5, 0, Math.PI * 2);
+    fxCtx.fill();
+  });
+
+  // pinch ring on tone control
+  fxCtx.shadowBlur = 0;
+  fxCtx.strokeStyle = glow;
+  fxCtx.lineWidth = 1.5;
+  fxCtx.beginPath();
+  fxCtx.arc(indexTip.x * W, indexTip.y * H, 6 + tonePct * 0.3, 0, Math.PI * 2);
+  fxCtx.stroke();
+}
+
+let hands;
+async function start() {
+  document.getElementById('loadStatus').textContent = 'loading hand-tracking model…';
+  initAudio();
+
+  hands = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+  });
+  hands.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.6
+  });
+  hands.onResults(onResults);
+
+  const camera = new Camera(video, {
+    onFrame: async () => { await hands.send({ image: video }); },
+    width: 640,
+    height: 480
+  });
+  await camera.start();
+
+  started = true;
+  document.getElementById('gate').style.display = 'none';
+}
+
+document.getElementById('startBtn').onclick = () => {
+  start().catch(err => {
+    document.getElementById('loadStatus').textContent = 'error: ' + err.message + ' — try Chrome or Firefox with camera access allowed.';
+  });
+};
+</script>
+</body>
+</html>
